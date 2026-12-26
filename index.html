@@ -85,20 +85,20 @@
         <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
           <div>
             <h2 class="text-base font-bold text-white">#17 — 3PL Warehouse Invoice vs. Actual Order Weight/Pick-Pack Discrepancy Auditor</h2>
-            <p class="text-xs text-slate-400">Catches duplicate pick-and-pack rows, inflated dimensional-weight tiers, and phantom pallet fees locally in your browser.</p>
+            <p class="text-xs text-slate-400">Compare supplied expected fees locally. Split shipments, repeat charges and unsupported dimensional weights need review; no refund is guaranteed.</p>
           </div>
           <div class="flex gap-2">
             <button type="button" id="btnLoadSample3pl" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700">Load Sample Data</button>
-            <button type="button" id="btnRun3plAudit" class="px-4 py-1.5 rounded-lg text-xs font-bold bg-sky-600 hover:bg-sky-500 text-white">Run 3PL Overcharge Audit</button>
+            <button type="button" id="btnRun3plAudit" class="px-4 py-1.5 rounded-lg text-xs font-bold bg-sky-600 hover:bg-sky-500 text-white">Run 3PL Invoice Audit</button>
           </div>
         </div>
         <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
           <div>
-            <label for="txt3plOrders" class="block text-xs font-bold text-slate-300 mb-1">Shopify / Actual Orders CSV (order_id,actual_oz,expected_pick_fee)</label>
+            <label for="txt3plOrders" class="block text-xs font-bold text-slate-300 mb-1">Orders CSV (order_id,actual_oz,expected_pick_fee; optional shipment_id,expected_shipping_surcharge)</label>
             <textarea id="txt3plOrders" class="mono w-full h-44 rounded-lg bg-slate-950 border border-slate-800 p-3 text-xs text-slate-200"></textarea>
           </div>
           <div>
-            <label for="txt3plInvoice" class="block text-xs font-bold text-slate-300 mb-1">3PL Billed Invoice CSV (order_id,billed_oz,billed_pick_fee,shipping_surcharge)</label>
+            <label for="txt3plInvoice" class="block text-xs font-bold text-slate-300 mb-1">Invoice CSV (order_id,billed_oz,billed_pick_fee,shipping_surcharge; optional shipment_id,invoice_line_id)</label>
             <textarea id="txt3plInvoice" class="mono w-full h-44 rounded-lg bg-slate-950 border border-slate-800 p-3 text-xs text-slate-200"></textarea>
           </div>
         </div>
@@ -106,8 +106,8 @@
           <div class="flex items-center justify-between">
             <span id="lbl3plSummary" class="text-xs font-bold text-emerald-400">Audit Discrepancy Report</span>
             <div class="flex gap-2">
-              <button type="button" id="btnCopy3pl" class="px-3 py-1 rounded text-xs font-semibold bg-slate-800 text-emerald-400 border border-slate-700">Copy Refund Claim</button>
-              <button type="button" id="btnDl3pl" class="px-3 py-1 rounded text-xs font-semibold bg-emerald-600 text-white">Download Claim CSV</button>
+              <button type="button" id="btnCopy3pl" class="px-3 py-1 rounded text-xs font-semibold bg-slate-800 text-emerald-400 border border-slate-700">Copy Audit Report</button>
+              <button type="button" id="btnDl3pl" class="px-3 py-1 rounded text-xs font-semibold bg-emerald-600 text-white">Download Audit CSV</button>
             </div>
           </div>
           <textarea id="out3plReport" readonly class="mono w-full h-44 rounded-lg bg-slate-950 border border-slate-800 p-3 text-xs text-emerald-400"></textarea>
@@ -448,66 +448,121 @@ tee-red,Custom Warehouse,Allow,https://cdn.shopify.com/s/files/1/placeholder.png
       });
     }
 
-    // Tool 1: 3PL Auditor
-    function loadSample3pl() {
-      document.getElementById('txt3plOrders').value = `order_id,actual_oz,expected_pick_fee
-ORD-1001,12,2.50
-ORD-1002,15,2.50
-ORD-1003,30,3.25
-ORD-1004,10,2.50`;
-      document.getElementById('txt3plInvoice').value = `order_id,billed_oz,billed_pick_fee,shipping_surcharge
-ORD-1001,24,4.50,3.20
-ORD-1001,24,4.50,0.00
-ORD-1002,15,2.50,0.00
-ORD-1003,64,5.75,6.40
-ORD-1004,10,4.00,0.00`;
+    // Tool 1: 3PL Auditor. All amounts remain local; variance is not a refund entitlement.
+    function parseAuditCsv(input, required) {
+      const rows = []; let row=[], field='', quoted=false, closed=false;
+      const src=input.replace(/^\uFEFF/,'');
+      for (let i=0;i<src.length;i++) {
+        const c=src[i];
+        if (quoted) {
+          if (c==='"' && src[i+1]==='"') {field+='"'; i++;}
+          else if (c==='"') {quoted=false;closed=true;}
+          else field+=c;
+        } else if (c===',' || c==='\r' || c==='\n') {
+          row.push(field);field='';closed=false;
+          if (c!==',') {if(c==='\r' && src[i+1]==='\n') i++; if(row.some(v=>v.trim())) rows.push(row); row=[];}
+        } else if (c==='"' && !field && !closed) quoted=true;
+        else {if(closed || c==='"') throw Error('Malformed CSV quotation');field+=c;}
+      }
+      if(quoted) throw Error('Unclosed CSV quotation');
+      row.push(field);if(row.some(v=>v.trim())) rows.push(row);
+      if(!rows.length) throw Error('Missing CSV header');
+      const header=rows.shift().map(v=>v.trim().toLowerCase());
+      if(new Set(header).size!==header.length || header.some(v=>!v)) throw Error('Blank or duplicate CSV header');
+      for(const h of required) if(!header.includes(h)) throw Error('Missing required column: '+h);
+      return rows.map((r,i)=>{
+        if(r.length!==header.length) throw Error('Wrong number of fields in record '+(i+2));
+        return Object.fromEntries(header.map((h,j)=>[h,r[j].trim()]));
+      });
     }
-
+    function auditMoney(v) {
+      if(typeof v!=='string' || !/^\d+(?:\.\d{1,2})?$/.test(v)) return null;
+      const parts=v.split('.'), n=Number(parts[0])*100+Number((parts[1]||'').padEnd(2,'0'));
+      return Number.isSafeInteger(n)&&n<=100000000000? n:null;
+    }
+    function auditNumber(v) {
+      if(typeof v!=='string'||! /^\d+(?:\.\d+)?$/.test(v)) return null;
+      const n=Number(v);return Number.isFinite(n)?n:null;
+    }
+    function auditCell(v) {
+      let x=String(v??'');
+      if(/^[\s]*[=+\-@]/.test(x)||/^[\t\r\n]/.test(x)) x="'"+x;
+      return /[",\r\n]/.test(x)?'"'+x.replace(/"/g,'""')+'"':x;
+    }
+    function audit3pl(ordersText,invoiceText) {
+      const orders=parseAuditCsv(ordersText,['order_id','actual_oz','expected_pick_fee']);
+      const invoices=parseAuditCsv(invoiceText,['order_id','billed_oz','billed_pick_fee','shipping_surcharge']);
+      if(!orders.length || !invoices.length) throw Error('Both CSVs must contain data rows');
+      const orderGroups=new Map(), billedGroups=new Map(), invoiceLineCounts=new Map();
+      for(const r of invoices) if(r.invoice_line_id) invoiceLineCounts.set(r.invoice_line_id,(invoiceLineCounts.get(r.invoice_line_id)||0)+1);
+      for(const r of orders) {const k=r.order_id; if(!orderGroups.has(k)) orderGroups.set(k,[]);orderGroups.get(k).push(r);}
+      for(const r of invoices) {const k=r.order_id;if(!billedGroups.has(k)) billedGroups.set(k,[]);billedGroups.get(k).push(r);}
+      const report=[['order_id','shipment_id','invoice_line_id','status','issue','expected_fee','billed_fee','variance_usd','evidence']];
+      let total=0,reviewCount=0,matched=0,varianceCount=0;
+      const fmt=n=>n===null?'':(n/100).toFixed(2);
+      invoices.forEach((r,i)=>{
+        let review=false,variance=false;
+        const add=(status,issue,expected=null,billed=null,delta=null,evidence='')=>{
+          report.push([r.order_id,r.shipment_id||'',r.invoice_line_id||'',status,issue,fmt(expected),fmt(billed),fmt(delta),evidence]);
+          if(status==='NEEDS_REVIEW') review=true;
+          if(status==='DOCUMENTED_VARIANCE') {variance=true;total+=delta;}
+        };
+        const end=()=>{if(review) reviewCount++;if(variance) varianceCount++;if(!review&&!variance) matched++;};
+        if(r.invoice_line_id && invoiceLineCounts.get(r.invoice_line_id)>1) {add('NEEDS_REVIEW','REPEATED_INVOICE_LINE_ID',null,null,null,'Repeated line ID might be a duplicate export or charge; check invoice evidence');end();return;}
+        const refs=orderGroups.get(r.order_id)||[];
+        const bills=billedGroups.get(r.order_id)||[];
+        if(!r.order_id || !refs.length) {add('NEEDS_REVIEW','MISSING_ORDER_EVIDENCE',null,null,null,'No matching order; invoice record '+(i+2));end();return;}
+        let ref;
+        if(r.shipment_id) {
+          const candidates=refs.filter(x=>x.shipment_id===r.shipment_id);
+          const same=bills.filter(x=>x.shipment_id===r.shipment_id);
+          // A repeated shipment could be a multi-service charge or duplicate export.
+          // It is not recoverable without contractual one-charge evidence.
+          if(candidates.length!==1 || same.length!==1 || bills.some(x=>!x.shipment_id) || refs.some(x=>!x.shipment_id)) {
+            add('NEEDS_REVIEW','AMBIGUOUS_SHIPMENT_OR_REPEAT',null,null,null,'Need unique matched shipment and charge evidence');end();return;
+          }
+          ref=candidates[0];
+        } else {
+          if(refs.length!==1 || bills.length!==1 || refs[0].shipment_id) {add('NEEDS_REVIEW','AMBIGUOUS_ORDER_OR_SPLIT_SHIPMENT',null,null,null,'Order ID alone cannot identify a unique billed shipment');end();return;}
+          ref=refs[0];
+        }
+        const ePick=auditMoney(ref.expected_pick_fee), bPick=auditMoney(r.billed_pick_fee);
+        const eSur=auditMoney(ref.expected_shipping_surcharge), bSur=auditMoney(r.shipping_surcharge);
+        const weight=auditNumber(ref.actual_oz), billedWeight=auditNumber(r.billed_oz);
+        if(ePick===null||bPick===null) add('NEEDS_REVIEW','MISSING_OR_INVALID_PICK_FEE',ePick,bPick,null,'Supply valid USD amounts from agreed rate and billed line');
+        else if(bPick>ePick) add('DOCUMENTED_VARIANCE','PICK_FEE_VARIANCE',ePick,bPick,bPick-ePick,'Compared with supplied expected pick fee; verify contract before claim');
+        if(bSur===null) add('NEEDS_REVIEW','MISSING_OR_INVALID_SURCHARGE',eSur,bSur,null,'Supply billed surcharge; use 0 explicitly when none');
+        else if(eSur!==null && bSur>eSur) add('DOCUMENTED_VARIANCE','SURCHARGE_VARIANCE',eSur,bSur,bSur-eSur,'Compared with supplied contract-authorized surcharge; verify contract before claim');
+        else if(eSur===null && (bSur>0 || (ref.expected_shipping_surcharge!==undefined&&ref.expected_shipping_surcharge!==''))) add('NEEDS_REVIEW','SURCHARGE_EVIDENCE_REQUIRED',null,bSur,null,'Actual weight alone does not establish contracted dimensional weight or fee');
+        if(weight===null||billedWeight===null) add('NEEDS_REVIEW','MISSING_OR_INVALID_WEIGHT',null,null,null,'Weight missing or invalid');
+        else if(billedWeight>weight*1.25 && bSur>0 && eSur===null) add('NEEDS_REVIEW','DIMENSIONAL_WEIGHT_CHECK',null,bSur,null,'Check package dimensions, carrier and contract; not counted as variance');
+        if(!variance&&!review) add('MATCHED','NO_POSITIVE_VARIANCE',null,null,null,'Supplied fields reconciled');
+        end();
+      });
+      return {total,reviewCount,matched,varianceCount,invoiceCount:invoices.length,csv:report.map(row=>row.map(auditCell).join(',')).join('\n')};
+    }
+    function clear3plReport() {
+      document.getElementById('out3plReport').value='';
+      document.getElementById('lbl3plSummary').textContent='Run audit to generate a new report';
+      document.getElementById('btnCopy3pl').disabled=true;
+      document.getElementById('btnDl3pl').disabled=true;
+    }
+    function loadSample3pl() {
+      clear3plReport();
+      document.getElementById('txt3plOrders').value = 'order_id,shipment_id,actual_oz,expected_pick_fee,expected_shipping_surcharge\nORD-1001,S1,12,2.50,1.00\nORD-1001,S2,12,2.50,0.00\nORD-1002,S3,15,2.50,0.00\nORD-1003,S4,30,3.25,6.40\nORD-1004,S5,10,2.50,0.00';
+      document.getElementById('txt3plInvoice').value = 'order_id,shipment_id,invoice_line_id,billed_oz,billed_pick_fee,shipping_surcharge\nORD-1001,S1,L1,24,4.50,3.20\nORD-1001,S2,L2,12,2.50,0.00\nORD-1002,S3,L3,15,2.50,0.00\nORD-1003,S4,L4,64,3.25,6.40\nORD-1004,S5,L5,10,4.00,0.00\nUNKNOWN,S6,L6,10,2.50,0.00';
+    }
     function run3plAudit() {
       if (!checkDisclaimer()) return;
-      const ordLines = document.getElementById('txt3plOrders').value.trim().split('\n').slice(1);
-      const invLines = document.getElementById('txt3plInvoice').value.trim().split('\n').slice(1);
-      const ordMap = {};
-      ordLines.forEach(line => {
-        const [id, oz, pick] = line.split(',').map(s => s.trim());
-        if (id) ordMap[id] = { oz: Number(oz), pick: Number(pick) };
-      });
-
-      const seenOrders = {};
-      const claims = ['order_id,discrepancy_type,expected_fee,billed_fee,overcharge_usd'];
-      let totalOvercharge = 0;
-
-      invLines.forEach(line => {
-        const [id, bOz, bPick, sur] = line.split(',').map(s => s.trim());
-        if (!id) return;
-        const bOzNum = Number(bOz || 0);
-        const bPickNum = Number(bPick || 0);
-        const surNum = Number(sur || 0);
-
-        if (seenOrders[id]) {
-          const dupCost = bPickNum + surNum;
-          totalOvercharge += dupCost;
-          claims.push(`${id},DUPLICATE_INVOICE_ROW,0.00,${dupCost.toFixed(2)},${dupCost.toFixed(2)}`);
-          return;
-        }
-        seenOrders[id] = true;
-
-        const ref = ordMap[id];
-        if (ref) {
-          if (bPickNum > ref.pick) {
-            const diff = bPickNum - ref.pick;
-            totalOvercharge += diff;
-            claims.push(`${id},PICK_PACK_OVERCHARGE,${ref.pick.toFixed(2)},${bPickNum.toFixed(2)},${diff.toFixed(2)}`);
-          }
-          if (bOzNum > ref.oz * 1.25 && surNum > 0) {
-            totalOvercharge += surNum;
-            claims.push(`${id},DIM_WEIGHT_TIER_INFLATION (${ref.oz}oz vs ${bOzNum}oz),0.00,${surNum.toFixed(2)},${surNum.toFixed(2)}`);
-          }
-        }
-      });
-
-      document.getElementById('lbl3plSummary').textContent = `Audit Complete — Total Recoverable 3PL Overcharges: $${totalOvercharge.toFixed(2)}`;
-      document.getElementById('out3plReport').value = claims.join('\n');
+      const summary=document.getElementById('lbl3plSummary'), out=document.getElementById('out3plReport');
+      clear3plReport();
+      try {
+        const r=audit3pl(document.getElementById('txt3plOrders').value,document.getElementById('txt3plInvoice').value);
+        summary.textContent='Documented positive variance: $'+(r.total/100).toFixed(2)+' | '+r.reviewCount+' of '+r.invoiceCount+' invoice rows need review. Not guaranteed recoverable.';
+        out.value=r.csv;
+        document.getElementById('btnCopy3pl').disabled=false;
+        document.getElementById('btnDl3pl').disabled=false;
+      } catch(e) { summary.textContent='Audit stopped: '+e.message; }
     }
 
     // Tool 2: QBO Missing Bank-Feed Diff
@@ -749,8 +804,10 @@ To waive the £${(accruedInterest + fixedComp).toFixed(2)} statutory surcharge, 
         run3plAudit();
         showToast('3PL audit completed');
       });
-      document.getElementById('btnCopy3pl').addEventListener('click', () => copyText(document.getElementById('out3plReport').value, '3PL Claim CSV'));
-      document.getElementById('btnDl3pl').addEventListener('click', () => downloadFile('3pl_overcharge_claim.csv', document.getElementById('out3plReport').value));
+      clear3plReport();
+      ['txt3plOrders','txt3plInvoice'].forEach(id=>document.getElementById(id).addEventListener('input',clear3plReport));
+      document.getElementById('btnCopy3pl').addEventListener('click', () => copyText(document.getElementById('out3plReport').value, '3PL Audit CSV'));
+      document.getElementById('btnDl3pl').addEventListener('click', () => downloadFile('3pl_audit_report.csv', document.getElementById('out3plReport').value));
 
       document.getElementById('btnRunQboDiff').addEventListener('click', () => {
         runQboDiff();
